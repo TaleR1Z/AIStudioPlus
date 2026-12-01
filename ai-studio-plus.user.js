@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AI Studio+
 // @namespace    https://github.com/TaleR1Z
-// @version      5.1.0
+// @version      5.2.0
 // @description  Панель управления модулями, анимации и оптимизация интерфейса Google AI Studio.
 // @author       TaleR1Z
 // @match        https://aistudio.google.com/*
@@ -199,7 +199,7 @@
                 display: none !important;
             }
 
-            /* Кнопка входа в левом сайдбаре под Documentation (1-в-1 с нативными пунктами) */
+            /* Кнопка входа в левом сайдбаре под Documentation */
             #ai-tweaks-nav-btn {
                 position: relative;
                 display: flex;
@@ -762,6 +762,65 @@
             .ai-cc-seg-btn.is-active { color: #ffffff; font-weight: 500; }
         `;
 
+        function dom(tag, cls, text) {
+            const el = document.createElement(tag);
+            if (cls) el.className = cls;
+            if (text !== undefined && text !== null) el.textContent = text;
+            return el;
+        }
+
+        function svgEl(tag, attrs) {
+            const el = document.createElementNS('http://www.w3.org/2000/svg', tag);
+            if (attrs) {
+                for (const k in attrs) el.setAttribute(k, String(attrs[k]));
+            }
+            return el;
+        }
+
+        function createSlidersSvg(size, sw, cls) {
+            const svg = svgEl('svg', {
+                viewBox: '0 0 24 24',
+                width: size,
+                height: size,
+                fill: 'none',
+                stroke: 'currentColor',
+                'stroke-width': sw,
+                'stroke-linecap': 'round',
+                'stroke-linejoin': 'round',
+                'aria-hidden': 'true'
+            });
+            if (cls) svg.setAttribute('class', cls);
+            const lines = [
+                [5.5, 20, 5.5, 14], [5.5, 10, 5.5, 4],
+                [12, 20, 12, 12],   [12, 8, 12, 4],
+                [18.5, 20, 18.5, 15], [18.5, 11, 18.5, 4],
+                [3.5, 14, 7.5, 14], [10, 8, 14, 8], [16.5, 15, 20.5, 15]
+            ];
+            for (let i = 0; i < lines.length; i++) {
+                svg.appendChild(svgEl('line', {
+                    x1: lines[i][0], y1: lines[i][1],
+                    x2: lines[i][2], y2: lines[i][3]
+                }));
+            }
+            return svg;
+        }
+
+        function createCloseSvg() {
+            const svg = svgEl('svg', {
+                viewBox: '0 0 24 24',
+                width: 15,
+                height: 15,
+                fill: 'none',
+                stroke: 'currentColor',
+                'stroke-width': 2,
+                'stroke-linecap': 'round',
+                'aria-hidden': 'true'
+            });
+            svg.appendChild(svgEl('line', { x1: 18, y1: 6, x2: 6, y2: 18 }));
+            svg.appendChild(svgEl('line', { x1: 6, y1: 6, x2: 18, y2: 18 }));
+            return svg;
+        }
+
         function injectControlCenterStyles() {
             if (document.getElementById('ai-studio-cc-styles')) return;
             const target = document.head || document.documentElement;
@@ -949,46 +1008,32 @@
 
         function buildPopover() {
             if (popover && popover.isConnected) return popover;
-            popover = document.createElement('div');
+            popover = dom('div');
             popover.id = 'ai-cc-popover';
             popover.setAttribute('role', 'dialog');
             popover.setAttribute('aria-label', 'Настройки улучшений AI Studio+');
 
-            const head = document.createElement('div');
-            head.className = 'ai-cc-head';
-            head.innerHTML = `
-                <div class="ai-cc-brand">
-                    <div class="ai-cc-logo">
-                        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-                            <line x1="5.5" y1="20" x2="5.5" y2="14"></line><line x1="5.5" y1="10" x2="5.5" y2="4"></line>
-                            <line x1="12" y1="20" x2="12" y2="12"></line><line x1="12" y1="8" x2="12" y2="4"></line>
-                            <line x1="18.5" y1="20" x2="18.5" y2="15"></line><line x1="18.5" y1="11" x2="18.5" y2="4"></line>
-                            <line x1="3.5" y1="14" x2="7.5" y2="14"></line><line x1="10" y1="8" x2="14" y2="8"></line>
-                            <line x1="16.5" y1="15" x2="20.5" y2="15"></line>
-                        </svg>
-                    </div>
-                    <div class="ai-cc-brand-text">
-                        <div class="ai-cc-title-row">
-                            <span class="ai-cc-title">AI Studio+</span>
-                        </div>
-                        <div class="ai-cc-sub-row">
-                            <span class="ai-cc-live-dot" aria-hidden="true"></span>
-                            <span class="ai-cc-sub"></span>
-                        </div>
-                    </div>
-                </div>
-                <div class="ai-cc-head-actions">
-                    <button type="button" class="ai-cc-reset-btn" title="Вернуть настройки по умолчанию">Сбросить</button>
-                    <button type="button" class="ai-cc-close-btn" aria-label="Закрыть">
-                        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
-                            <line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line>
-                        </svg>
-                    </button>
-                </div>
-            `;
+            const head = dom('div', 'ai-cc-head');
+            const brand = dom('div', 'ai-cc-brand');
+            const logo = dom('div', 'ai-cc-logo');
+            logo.appendChild(createSlidersSvg(16, 1.8));
 
-            head.querySelector('.ai-cc-close-btn').addEventListener('click', closePopover);
-            head.querySelector('.ai-cc-reset-btn').addEventListener('click', () => {
+            const brandText = dom('div', 'ai-cc-brand-text');
+            const titleRow = dom('div', 'ai-cc-title-row');
+            titleRow.appendChild(dom('span', 'ai-cc-title', 'AI Studio+'));
+
+            const subRow = dom('div', 'ai-cc-sub-row');
+            const liveDot = dom('span', 'ai-cc-live-dot');
+            liveDot.setAttribute('aria-hidden', 'true');
+            subRow.append(liveDot, dom('span', 'ai-cc-sub'));
+            brandText.append(titleRow, subRow);
+            brand.append(logo, brandText);
+
+            const headActions = dom('div', 'ai-cc-head-actions');
+            const resetBtn = dom('button', 'ai-cc-reset-btn', 'Сбросить');
+            resetBtn.type = 'button';
+            resetBtn.title = 'Вернуть настройки по умолчанию';
+            resetBtn.addEventListener('click', () => {
                 for (let i = 0; i < ALL_KEYS.length; i++) {
                     const k = ALL_KEYS[i];
                     CFG[k] = BASE_DEFAULTS[k];
@@ -998,41 +1043,47 @@
                 refreshControlCenterUI();
             });
 
-            const body = document.createElement('div');
-            body.className = 'ai-cc-body';
+            const closeBtn = dom('button', 'ai-cc-close-btn');
+            closeBtn.type = 'button';
+            closeBtn.setAttribute('aria-label', 'Закрыть');
+            closeBtn.appendChild(createCloseSvg());
+            closeBtn.addEventListener('click', closePopover);
+
+            headActions.append(resetBtn, closeBtn);
+            head.append(brand, headActions);
+
+            const body = dom('div', 'ai-cc-body');
 
             SCHEMA.forEach((sec, secIdx) => {
-                const secEl = document.createElement('div');
-                secEl.className = 'ai-cc-section' + (sec.deprecated ? ' is-deprecated' : '');
+                const secEl = dom('div', 'ai-cc-section' + (sec.deprecated ? ' is-deprecated' : ''));
                 secEl.style.setProperty('--sec-idx', String(secIdx));
 
-                const secTitle = document.createElement('div');
-                secTitle.className = 'ai-cc-sec-title';
-                secTitle.textContent = sec.group;
-
-                const card = document.createElement('div');
-                card.className = 'ai-cc-card';
+                const secTitle = dom('div', 'ai-cc-sec-title', sec.group);
+                const card = dom('div', 'ai-cc-card');
 
                 sec.items.forEach((item) => {
-                    const row = document.createElement('div');
+                    const row = dom('div');
                     row.dataset.ccKey = item.key;
+
+                    const rowMain = dom('div', 'ai-cc-row-main');
+                    const emoji = dom('span', 'ai-cc-row-emoji', item.icon || '⚙️');
+                    emoji.setAttribute('aria-hidden', 'true');
+
+                    const rowInfo = dom('div', 'ai-cc-row-info');
+                    const rowHead = dom('div', 'ai-cc-row-head');
+                    rowHead.appendChild(dom('span', 'ai-cc-row-title', item.title));
+                    if (item.badge) rowHead.appendChild(dom('span', 'ai-cc-badge-old', item.badge));
+                    rowInfo.append(rowHead, dom('div', 'ai-cc-row-desc', item.desc));
+                    rowMain.append(emoji, rowInfo);
 
                     if (item.type === 'segment') {
                         row.className = 'ai-cc-row ai-cc-row-seg';
-                        row.innerHTML = `
-                            <div class="ai-cc-row-main">
-                                <span class="ai-cc-row-emoji" aria-hidden="true">${item.icon || '⚙️'}</span>
-                                <div class="ai-cc-row-info">
-                                    <div class="ai-cc-row-head"><span class="ai-cc-row-title">${item.title}</span></div>
-                                    <div class="ai-cc-row-desc">${item.desc}</div>
-                                </div>
-                            </div>
-                            <div class="ai-cc-seg">
-                                <div class="ai-cc-seg-thumb"></div>
-                                ${item.options.map(o => `<button type="button" class="ai-cc-seg-btn" data-seg-val="${o.value}">${o.label}</button>`).join('')}
-                            </div>
-                        `;
-                        row.querySelectorAll('.ai-cc-seg-btn').forEach((b) => {
+                        const seg = dom('div', 'ai-cc-seg');
+                        seg.appendChild(dom('div', 'ai-cc-seg-thumb'));
+                        item.options.forEach((o) => {
+                            const b = dom('button', 'ai-cc-seg-btn', o.label);
+                            b.type = 'button';
+                            b.dataset.segVal = String(o.value);
                             b.addEventListener('click', (e) => {
                                 e.stopPropagation();
                                 CFG[item.key] = Number(b.dataset.segVal);
@@ -1040,23 +1091,14 @@
                                 applyFeatureLive(item.key);
                                 refreshControlCenterUI();
                             });
+                            seg.appendChild(b);
                         });
+                        row.append(rowMain, seg);
                     } else {
                         row.className = 'ai-cc-row';
-                        const badgeHtml = item.badge ? `<span class="ai-cc-badge-old">${item.badge}</span>` : '';
-                        row.innerHTML = `
-                            <div class="ai-cc-row-main">
-                                <span class="ai-cc-row-emoji" aria-hidden="true">${item.icon || '⚙️'}</span>
-                                <div class="ai-cc-row-info">
-                                    <div class="ai-cc-row-head">
-                                        <span class="ai-cc-row-title">${item.title}</span>
-                                        ${badgeHtml}
-                                    </div>
-                                    <div class="ai-cc-row-desc">${item.desc}</div>
-                                </div>
-                            </div>
-                            <span class="ai-cc-switch" aria-hidden="true"></span>
-                        `;
+                        const sw = dom('span', 'ai-cc-switch');
+                        sw.setAttribute('aria-hidden', 'true');
+                        row.append(rowMain, sw);
                         row.addEventListener('click', () => {
                             CFG[item.key] = !CFG[item.key];
                             saveTweaks();
@@ -1084,12 +1126,12 @@
                 if (el.closest('ms-chat-turn, ms-run-settings, ms-prompt-box, #ai-cc-popover, #ai-toast-stack')) continue;
 
                 const r = el.getBoundingClientRect();
-                if (r.width === 0 || r.height === 0 || r.left < 0 || r.left > 320 || r.top < 60) continue;
+                if (r.width === 0 || r.height === 0 || r.left < 0 || r.left > 340) continue;
 
                 const clone = el.cloneNode(true);
                 clone.querySelectorAll('mat-icon, .material-icons, .material-symbols-outlined, .google-symbols, svg, [aria-hidden="true"]').forEach(n => n.remove());
                 const text = (clone.textContent || '')
-                    .replace(/\b(chevron_right|keyboard_arrow_right|open_in_new|menu_book|article|description)\b/gi, '')
+                    .replace(/\b(chevron_right|keyboard_arrow_right|open_in_new|menu_book|article|description|book|dashboard|speed)\b/gi, '')
                     .replace(/\s+/g, ' ')
                     .trim();
 
@@ -1101,6 +1143,23 @@
                 }
             }
             return null;
+        }
+
+        function findNavInsertSlot(docEl) {
+            let host = docEl;
+            for (let step = 0; step < 4 && host && host.parentElement && host.parentElement !== document.body; step++) {
+                const parent = host.parentElement;
+                try {
+                    const pcs = getComputedStyle(parent);
+                    const isRowFlex = pcs.display.includes('flex') && pcs.flexDirection === 'row';
+                    if (!isRowFlex && (parent.children.length >= 2 || /Dashboard/i.test(parent.textContent || ''))) {
+                        return { hostItem: host, parent };
+                    }
+                } catch {}
+                host = parent;
+            }
+            const fallbackHost = docEl.closest('li') || docEl;
+            return { hostItem: fallbackHost, parent: fallbackHost.parentElement };
         }
 
         function findDocLabelEl(docEl) {
@@ -1153,9 +1212,11 @@
                     navBtn.style.setProperty('--ai-nav-p', dcs.padding);
                 }
 
-                navBtn.style.setProperty('--ai-nav-w', hostItem === docEl ? dcs.width : hcs.width);
+                const rawW = hostItem === docEl ? dcs.width : hcs.width;
+                const wNum = parseFloat(rawW);
+                navBtn.style.setProperty('--ai-nav-w', Number.isFinite(wNum) && wNum > 30 ? rawW : '100%');
                 navBtn.style.setProperty('--ai-nav-m', `${hcs.marginTop} ${hcs.marginRight} ${hcs.marginBottom} ${hcs.marginLeft}`);
-                navBtn.style.setProperty('--ai-nav-h', dcs.height !== 'auto' ? dcs.height : '36px');
+                navBtn.style.setProperty('--ai-nav-h', dcs.height !== 'auto' && parseFloat(dcs.height) > 20 ? dcs.height : '36px');
                 navBtn.style.setProperty('--ai-nav-r', dcs.borderRadius && dcs.borderRadius !== '0px' ? dcs.borderRadius : '999px');
             } catch {}
         }
@@ -1165,27 +1226,20 @@
             const docEl = findDocumentationNavAnchor();
             if (!docEl) return;
 
-            const hostItem = docEl.closest('li') || docEl;
-            const parent = hostItem.parentElement;
+            const { hostItem, parent } = findNavInsertSlot(docEl);
             if (!parent) return;
 
             if (!navBtn || !navBtn.isConnected || navBtn.parentElement !== parent) {
                 if (navBtn && navBtn.parentNode) navBtn.remove();
-                navBtn = document.createElement('button');
+                navBtn = dom('button');
                 navBtn.id = 'ai-tweaks-nav-btn';
                 navBtn.type = 'button';
                 navBtn.title = 'Настройки скрипта AI Studio+';
-                navBtn.innerHTML = `
-                    <svg class="ai-cc-nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                        <line x1="5.5" y1="20" x2="5.5" y2="14"></line><line x1="5.5" y1="10" x2="5.5" y2="4"></line>
-                        <line x1="12" y1="20" x2="12" y2="12"></line><line x1="12" y1="8" x2="12" y2="4"></line>
-                        <line x1="18.5" y1="20" x2="18.5" y2="15"></line><line x1="18.5" y1="11" x2="18.5" y2="4"></line>
-                        <line x1="3.5" y1="14" x2="7.5" y2="14"></line><line x1="10" y1="8" x2="14" y2="8"></line>
-                        <line x1="16.5" y1="15" x2="20.5" y2="15"></line>
-                    </svg>
-                    <span class="ai-cc-nav-label">AI Studio+</span>
-                    <span class="ai-cc-nav-pill"></span>
-                `;
+                navBtn.append(
+                    createSlidersSvg(18, 1.65, 'ai-cc-nav-ico'),
+                    dom('span', 'ai-cc-nav-label', 'AI Studio+'),
+                    dom('span', 'ai-cc-nav-pill')
+                );
                 navBtn.addEventListener('click', (e) => {
                     e.preventDefault();
                     e.stopPropagation();
@@ -1217,7 +1271,7 @@
             syncBodyFlags();
             ensureNavButton();
 
-            [400, 1200, 2500].forEach((ms) => {
+            [400, 1200, 2800].forEach((ms) => {
                 setTimeout(() => {
                     if (!navBtn || !navBtn.isConnected) ensureNavButton();
                 }, ms);
