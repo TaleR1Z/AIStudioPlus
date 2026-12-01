@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AI Studio+
 // @namespace    https://github.com/TaleR1Z
-// @version      5.0.0
+// @version      5.1.0
 // @description  Панель управления модулями, анимации и оптимизация интерфейса Google AI Studio.
 // @author       TaleR1Z
 // @match        https://aistudio.google.com/*
@@ -1077,19 +1077,26 @@
         }
 
         function findDocumentationNavAnchor() {
-            const candidates = document.querySelectorAll('nav a, nav button, aside a, aside button, [class*="nav" i] a, [class*="sidebar" i] a');
+            const candidates = document.querySelectorAll('a, button, [role="button"], [role="menuitem"], [role="link"]');
             for (let i = 0; i < candidates.length; i++) {
                 const el = candidates[i];
                 if (el.id === 'ai-tweaks-nav-btn') continue;
-                if (el.closest('ms-chat-turn, ms-run-settings, #ai-cc-popover')) continue;
+                if (el.closest('ms-chat-turn, ms-run-settings, ms-prompt-box, #ai-cc-popover, #ai-toast-stack')) continue;
 
                 const r = el.getBoundingClientRect();
-                if (r.width === 0 || r.height === 0 || r.left > 280) continue;
+                if (r.width === 0 || r.height === 0 || r.left < 0 || r.left > 320 || r.top < 60) continue;
 
                 const clone = el.cloneNode(true);
-                clone.querySelectorAll('mat-icon, .material-icons, .material-symbols-outlined, svg').forEach(n => n.remove());
-                const text = (clone.textContent || '').replace(/\s+/g, ' ').trim();
+                clone.querySelectorAll('mat-icon, .material-icons, .material-symbols-outlined, .google-symbols, svg, [aria-hidden="true"]').forEach(n => n.remove());
+                const text = (clone.textContent || '')
+                    .replace(/\b(chevron_right|keyboard_arrow_right|open_in_new|menu_book|article|description)\b/gi, '')
+                    .replace(/\s+/g, ' ')
+                    .trim();
+
                 if (/^Documentation$/i.test(text)) {
+                    return el;
+                }
+                if (el.tagName === 'A' && /ai\.google\.dev/i.test(el.getAttribute('href') || '') && text.length > 0 && text.length <= 32) {
                     return el;
                 }
             }
@@ -1100,7 +1107,7 @@
             const spans = docEl.querySelectorAll('span, div, p');
             for (let i = 0; i < spans.length; i++) {
                 const s = spans[i];
-                if (s.closest('mat-icon, svg')) continue;
+                if (s.closest('mat-icon, svg, .google-symbols')) continue;
                 if (s.children.length === 0 && /^Documentation$/i.test((s.textContent || '').trim())) {
                     return s;
                 }
@@ -1115,7 +1122,7 @@
                 const hcs = getComputedStyle(hostItem);
                 const labelEl = findDocLabelEl(docEl);
                 const lcs = getComputedStyle(labelEl);
-                const iconEl = docEl.querySelector('mat-icon, svg, .material-symbols-outlined, .material-icons');
+                const iconEl = docEl.querySelector('mat-icon, svg, .material-symbols-outlined, .material-icons, .google-symbols');
 
                 if (!docEl.matches(':hover')) {
                     navBtn.style.setProperty('--ai-nav-color', lcs.color);
@@ -1209,6 +1216,12 @@
             injectControlCenterStyles();
             syncBodyFlags();
             ensureNavButton();
+
+            [400, 1200, 2500].forEach((ms) => {
+                setTimeout(() => {
+                    if (!navBtn || !navBtn.isConnected) ensureNavButton();
+                }, ms);
+            });
 
             const obs = new MutationObserver((mutations) => {
                 for (let i = 0; i < mutations.length; i++) {
