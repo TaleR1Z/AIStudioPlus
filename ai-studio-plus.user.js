@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AI Studio+
 // @namespace    https://github.com/TaleR1Z
-// @version      5.2.0
+// @version      5.3.0
 // @description  Панель управления модулями, анимации и оптимизация интерфейса Google AI Studio.
 // @author       TaleR1Z
 // @match        https://aistudio.google.com/*
