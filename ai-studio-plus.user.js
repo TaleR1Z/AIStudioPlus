@@ -892,6 +892,8 @@
                         processCodeBlock(b);
                     }
                 });
+            } else if (key === 'FIX_RAW_MARKDOWN') {
+                document.dispatchEvent(new CustomEvent('ai-opt-raw-md-toggle'));
             }
         }
 
@@ -5382,7 +5384,7 @@
 
                 const targetEl = m.target && m.target.nodeType === 1 ? m.target : null;
                 if (targetEl) {
-                    if (targetEl.closest('.ai-bq-copy-btn, #ai-fixed-token-badge, .ai-sys-title-wrap, .ai-think-trigger-ui, .ai-think-opt-meter, .ai-think-opt-check')) continue;
+                    if (targetEl.closest('.ai-md-fallback-view, .ai-bq-copy-btn, #ai-fixed-token-badge, .ai-sys-title-wrap, .ai-think-trigger-ui, .ai-think-opt-meter, .ai-think-opt-check')) continue;
                     if (CFG.COPY_ANIMATIONS) {
                         const snack = targetEl.closest(SNACK_SELECTOR);
                         if (snack) handleNativeToast(snack);
@@ -5629,8 +5631,6 @@
 
     /* ---------------- 9. АВТОНОМНОЕ ВОССТАНОВЛЕНИЕ СЫРОГО MARKDOWN НА ДЛИННЫХ ОТВЕТАХ ---------------- */
     (function initRawMarkdownFix() {
-        if (CFG.FIX_RAW_MARKDOWN === false) return;
-
         const RAW_MD_CSS = `
             ms-text-chunk.ai-has-raw-md-fix {
                 display: block !important;
@@ -5644,6 +5644,11 @@
 
             .ai-md-fallback-view {
                 display: block !important;
+                visibility: visible !important;
+                opacity: 1 !important;
+                height: auto !important;
+                max-height: none !important;
+                overflow: visible !important;
                 font-size: 14px !important;
                 line-height: 1.62 !important;
                 color: #e3e3e3 !important;
@@ -5827,6 +5832,14 @@
             .ai-md-code.is-collapsed .ai-md-code-pre { display: none !important; }
         `;
 
+        const RE_FENCE_START = /^[ \t]*(`{3,}|~{3,})([^\n]*)$/;
+        const RE_BLANK       = /^[ \t]*$/;
+        const RE_HR          = /^[ \t]*(?:---|\*\*\*|___)[ \t]*$/;
+        const RE_HEADING     = /^[ \t]*(#{1,6})[ \t]+(.+?)[ \t]*#*$/;
+        const RE_QUOTE       = /^[ \t]*>[ \t]?/;
+        const RE_LIST        = /^([ \t]*)([-*+]|\d+\.)[ \t]+(.+)$/;
+        const RE_TABLE_SEP   = /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)+\|?\s*$/;
+
         function injectRawMdStyles() {
             if (document.getElementById('ai-studio-raw-md-styles')) return;
             const target = document.head || document.documentElement;
@@ -5848,13 +5861,67 @@
                 .replace(/"/g, '&quot;');
         }
 
+        // Линейный O(N) разбор инлайн-кода без backtracking на непарных бэктиках
+        function extractInlineCodeLinear(rawText, codeTokens) {
+            const s = String(rawText || '');
+            if (!s.includes('`')) return s;
+
+            let out = '';
+            let i = 0;
+            const len = s.length;
+
+            while (i < len) {
+                if (s[i] !== '`') {
+                    const next = s.indexOf('`', i);
+                    if (next === -1) {
+                        out += s.slice(i);
+                        break;
+                    }
+                    out += s.slice(i, next);
+                    i = next;
+                }
+
+                let tickLen = 0;
+                while (i + tickLen < len && s[i + tickLen] === '`') tickLen++;
+                const closeSeq = '`'.repeat(tickLen);
+                const nlLimit = s.indexOf('\n', i + tickLen);
+
+                let searchFrom = i + tickLen;
+                let closeIdx = -1;
+                while (searchFrom < len) {
+                    const cand = s.indexOf(closeSeq, searchFrom);
+                    if (cand === -1 || (nlLimit !== -1 && cand > nlLimit)) break;
+                    const after = cand + tickLen;
+                    if (s[cand - 1] !== '`' && (after >= len || s[after] !== '`')) {
+                        closeIdx = cand;
+                        break;
+                    }
+                    searchFrom = cand + 1;
+                    while (searchFrom < len && s[searchFrom] === '`') searchFrom++;
+                }
+
+                if (closeIdx !== -1) {
+                    const body = s.slice(i + tickLen, closeIdx).trim();
+                    const idx = codeTokens.length;
+                    codeTokens.push(`<code>${escHtml(body)}</code>`);
+                    out += `\u0000MDC${idx}\u0000`;
+                    i = closeIdx + tickLen;
+                } else {
+                    out += closeSeq;
+                    i += tickLen;
+                }
+            }
+
+            return out;
+        }
+
         function renderInlineMd(rawText) {
+            const str = String(rawText || '');
+            // Защита от зависания на гигантских неразбитых строках (напр. минифицированный JSON/код)
+            if (str.length > 6000) return escHtml(str);
+
             const codeTokens = [];
-            let work = String(rawText || '').replace(/(`+)([^\n]*?)\1/g, (_, ticks, body) => {
-                const idx = codeTokens.length;
-                codeTokens.push(`<code>${escHtml(body.trim())}</code>`);
-                return `\u0000MDC${idx}\u0000`;
-            });
+            let work = extractInlineCodeLinear(str, codeTokens);
 
             work = escHtml(work);
             work = work.replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, (_, label, url) => {
@@ -5867,41 +5934,85 @@
             work = work.replace(/(^|[\s(>\[,;:])\*([^*\n]+?)\*(?=[\s).,;:<\]!?]|$)/g, '$1<em>$2</em>');
             work = work.replace(/(^|[\s(>\[,;:])_([^_\n]+?)_(?=[\s).,;:<\]!?]|$)/g, '$1<em>$2</em>');
 
-            return work.replace(/\u0000MDC(\d+)\u0000/g, (_, idx) => codeTokens[Number(idx)] || '');
+            return codeTokens.length
+                ? work.replace(/\u0000MDC(\d+)\u0000/g, (_, idx) => codeTokens[Number(idx)] || '')
+                : work;
         }
 
-        function renderMarkdownFallbackHtml(rawText, state) {
-            const lines = String(rawText || '').replace(/\r\n?/g, '\n').split('\n');
-            const out = [];
+        function isFenceClose(line, ch, len) {
+            const t = line.trim();
+            if (t.length < len) return false;
+            for (let k = 0; k < t.length; k++) {
+                if (t[k] !== ch) return false;
+            }
+            return true;
+        }
+
+        function isTableSeparator(line) {
+            return RE_TABLE_SEP.test(line);
+        }
+
+        function splitTableRow(line) {
+            return line.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(c => c.trim());
+        }
+
+        function isParagraphStopLine(lines, idx) {
+            const ln = lines[idx];
+            return (
+                RE_BLANK.test(ln) ||
+                RE_FENCE_START.test(ln) ||
+                RE_HR.test(ln) ||
+                RE_HEADING.test(ln) ||
+                RE_QUOTE.test(ln) ||
+                RE_LIST.test(ln) ||
+                (ln.includes('|') && idx + 1 < lines.length && isTableSeparator(lines[idx + 1]))
+            );
+        }
+
+        function createParserContext(lines, state, depth) {
+            return {
+                lines,
+                state,
+                depth,
+                i: 0,
+                codeBlockIndex: 0,
+                out: []
+            };
+        }
+
+        function parseNextBlocks(ctx, timeBudgetMs) {
+            const { lines, state, depth, out } = ctx;
             const listStack = [];
-            let codeBlockIndex = 0;
+            let listBuf = null;
+            const startedAt = timeBudgetMs > 0 ? performance.now() : 0;
+
+            const pushHtml = (chunk) => {
+                if (listBuf) listBuf.push(chunk);
+                else out.push(chunk);
+            };
 
             const closeAllLists = () => {
+                if (!listStack.length) return;
                 while (listStack.length > 0) {
                     const top = listStack.pop();
-                    if (top.liOpen) out.push('</li>');
-                    out.push(`</${top.tag}>`);
+                    if (top.liOpen) listBuf.push('</li>');
+                    listBuf.push(`</${top.tag}>`);
                 }
+                out.push(listBuf.join(''));
+                listBuf = null;
             };
 
-            const isFenceClose = (line, ch, len) => {
-                const t = line.trim();
-                if (t.length < len) return false;
-                for (let k = 0; k < t.length; k++) {
-                    if (t[k] !== ch) return false;
+            while (ctx.i < lines.length) {
+                // Прерываемся по бюджету времени только на верхнем уровне между корневыми блоками
+                if (timeBudgetMs > 0 && listStack.length === 0 && out.length > 0 && (performance.now() - startedAt >= timeBudgetMs)) {
+                    return false;
                 }
-                return true;
-            };
 
-            const isTableSeparator = (line) => /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)+\|?\s*$/.test(line);
-            const splitTableRow = (line) => line.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(c => c.trim());
-
-            let i = 0;
-            while (i < lines.length) {
-                const line = lines[i];
+                const iterStart = ctx.i;
+                const line = lines[ctx.i];
 
                 // 1. Блок кода ```lang ... ```
-                const fenceMatch = line.match(/^[ \t]*(`{3,}|~{3,})([^\n]*)$/);
+                const fenceMatch = line.match(RE_FENCE_START);
                 if (fenceMatch) {
                     closeAllLists();
                     const fenceChar = fenceMatch[1][0];
@@ -5909,19 +6020,19 @@
                     const lang = (fenceMatch[2] || '').trim().split(/\s+/)[0] || '';
                     const codeLines = [];
                     let closed = false;
-                    i++;
+                    ctx.i++;
 
-                    while (i < lines.length) {
-                        if (isFenceClose(lines[i], fenceChar, fenceLen)) {
+                    while (ctx.i < lines.length) {
+                        if (isFenceClose(lines[ctx.i], fenceChar, fenceLen)) {
                             closed = true;
-                            i++;
+                            ctx.i++;
                             break;
                         }
-                        codeLines.push(lines[i]);
-                        i++;
+                        codeLines.push(lines[ctx.i]);
+                        ctx.i++;
                     }
 
-                    const idx = codeBlockIndex++;
+                    const idx = ctx.codeBlockIndex++;
                     const codeBody = codeLines.join('\n');
                     const lineCount = codeLines.length;
                     const manualState = state?.blockCollapsed?.get(idx);
@@ -5948,50 +6059,56 @@
                 }
 
                 // 2. Пустая строка
-                if (/^[ \t]*$/.test(line)) {
-                    i++;
+                if (RE_BLANK.test(line)) {
+                    ctx.i++;
                     continue;
                 }
 
                 // 3. Разделитель
-                if (/^[ \t]*(?:---|\*\*\*|___)[ \t]*$/.test(line)) {
+                if (RE_HR.test(line)) {
                     closeAllLists();
                     out.push('<hr>');
-                    i++;
+                    ctx.i++;
                     continue;
                 }
 
                 // 4. Заголовки
-                const headMatch = line.match(/^[ \t]*(#{1,6})[ \t]+(.+?)[ \t]*#*$/);
+                const headMatch = line.match(RE_HEADING);
                 if (headMatch) {
                     closeAllLists();
                     const lvl = headMatch[1].length;
                     out.push(`<h${lvl}>${renderInlineMd(headMatch[2])}</h${lvl}>`);
-                    i++;
+                    ctx.i++;
                     continue;
                 }
 
-                // 5. Цитаты
-                if (/^[ \t]*>[ \t]?/.test(line)) {
+                // 5. Цитаты (с защитой глубины рекурсии)
+                if (RE_QUOTE.test(line)) {
                     closeAllLists();
                     const bqLines = [];
-                    while (i < lines.length && /^[ \t]*>[ \t]?/.test(lines[i])) {
-                        bqLines.push(lines[i].replace(/^[ \t]*>[ \t]?/, ''));
-                        i++;
+                    while (ctx.i < lines.length && RE_QUOTE.test(lines[ctx.i])) {
+                        bqLines.push(lines[ctx.i].replace(RE_QUOTE, ''));
+                        ctx.i++;
                     }
-                    out.push(`<blockquote>${renderMarkdownFallbackHtml(bqLines.join('\n'), state)}</blockquote>`);
+                    if (depth >= 12) {
+                        out.push(`<blockquote><p>${bqLines.map(renderInlineMd).join('<br>')}</p></blockquote>`);
+                    } else {
+                        const innerCtx = createParserContext(bqLines, state, depth + 1);
+                        parseNextBlocks(innerCtx, 0);
+                        out.push(`<blockquote>${innerCtx.out.join('')}</blockquote>`);
+                    }
                     continue;
                 }
 
                 // 6. Таблицы
-                if (line.includes('|') && i + 1 < lines.length && isTableSeparator(lines[i + 1])) {
+                if (line.includes('|') && ctx.i + 1 < lines.length && isTableSeparator(lines[ctx.i + 1])) {
                     closeAllLists();
                     const headers = splitTableRow(line);
-                    i += 2;
+                    ctx.i += 2;
                     const rows = [];
-                    while (i < lines.length && lines[i].includes('|') && !/^[ \t]*$/.test(lines[i])) {
-                        rows.push(splitTableRow(lines[i]));
-                        i++;
+                    while (ctx.i < lines.length && lines[ctx.i].includes('|') && !RE_BLANK.test(lines[ctx.i])) {
+                        rows.push(splitTableRow(lines[ctx.i]));
+                        ctx.i++;
                     }
                     let tbl = '<div class="ai-md-table-wrap"><table><thead><tr>';
                     for (let h = 0; h < headers.length; h++) tbl += `<th>${renderInlineMd(headers[h])}</th>`;
@@ -6006,47 +6123,43 @@
                     continue;
                 }
 
-                // 7. Списки (с вложенностью)
-                const listMatch = line.match(/^([ \t]*)([-*+]|\d+\.)[ \t]+(.+)$/);
+                // 7. Списки (с вложенностью, собираются в единый корневой блок)
+                const listMatch = line.match(RE_LIST);
                 if (listMatch) {
                     const indent = listMatch[1].replace(/\t/g, '    ').length;
                     const tag = /^\d+\./.test(listMatch[2]) ? 'ol' : 'ul';
+                    if (!listBuf) listBuf = [];
 
                     while (listStack.length > 0 && listStack[listStack.length - 1].indent > indent) {
                         const top = listStack.pop();
-                        if (top.liOpen) out.push('</li>');
-                        out.push(`</${top.tag}>`);
+                        if (top.liOpen) listBuf.push('</li>');
+                        listBuf.push(`</${top.tag}>`);
                     }
 
                     if (listStack.length === 0 || listStack[listStack.length - 1].indent < indent) {
                         listStack.push({ tag, indent, liOpen: false });
-                        out.push(`<${tag}>`);
+                        pushHtml(`<${tag}>`);
                     } else {
                         const curTop = listStack[listStack.length - 1];
                         if (curTop.liOpen) {
-                            out.push('</li>');
+                            pushHtml('</li>');
                             curTop.liOpen = false;
                         }
                         if (curTop.tag !== tag) {
                             listStack.pop();
-                            out.push(`</${curTop.tag}>`);
+                            pushHtml(`</${curTop.tag}>`);
                             listStack.push({ tag, indent, liOpen: false });
-                            out.push(`<${tag}>`);
+                            pushHtml(`<${tag}>`);
                         }
                     }
 
                     const itemLines = [listMatch[3]];
-                    i++;
-                    while (
-                        i < lines.length &&
-                        !/^[ \t]*$/.test(lines[i]) &&
-                        !/^[ \t]*(?:[-*+]|\d+\.)[ \t]+/.test(lines[i]) &&
-                        !/^[ \t]*(?:#{1,6}[ \t]+|`{3,}|~{3,}|>|---|\*\*\*|___)/.test(lines[i])
-                    ) {
-                        itemLines.push(lines[i].trim());
-                        i++;
+                    ctx.i++;
+                    while (ctx.i < lines.length && !isParagraphStopLine(lines, ctx.i)) {
+                        itemLines.push(lines[ctx.i].trim());
+                        ctx.i++;
                     }
-                    out.push(`<li>${renderInlineMd(itemLines.join('<br>'))}`);
+                    pushHtml(`<li>${renderInlineMd(itemLines.join('<br>'))}`);
                     listStack[listStack.length - 1].liOpen = true;
                     continue;
                 }
@@ -6054,22 +6167,23 @@
                 // 8. Обычный абзац
                 closeAllLists();
                 const paraLines = [];
-                while (
-                    i < lines.length &&
-                    !/^[ \t]*$/.test(lines[i]) &&
-                    !/^[ \t]*(?:#{1,6}[ \t]+|`{3,}|~{3,}|>|---|\*\*\*|___|(?:[-*+]|\d+\.)[ \t]+)/.test(lines[i])
-                ) {
-                    if (lines[i].includes('|') && i + 1 < lines.length && isTableSeparator(lines[i + 1])) break;
-                    paraLines.push(lines[i]);
-                    i++;
+                while (ctx.i < lines.length && !isParagraphStopLine(lines, ctx.i)) {
+                    paraLines.push(lines[ctx.i]);
+                    ctx.i++;
                 }
                 if (paraLines.length) {
                     out.push(`<p>${paraLines.map(renderInlineMd).join('<br>')}</p>`);
                 }
+
+                // Жёсткая гарантия прогресса: бесконечный цикл физически невозможен
+                if (ctx.i <= iterStart) {
+                    out.push(`<p>${renderInlineMd(lines[iterStart])}</p>`);
+                    ctx.i = iterStart + 1;
+                }
             }
 
             closeAllLists();
-            return out.join('');
+            return true;
         }
 
         function isModelChatTurn(turn) {
@@ -6188,6 +6302,86 @@
             });
         }
 
+        function clearChunkFallback(chunk) {
+            if (!chunk) return;
+            chunk.classList.remove('ai-has-raw-md-fix');
+            const state = chunk._aiRawMdState;
+            if (state) {
+                clearTimeout(state.timer);
+                state.timer = null;
+                if (state.asyncTask) {
+                    state.asyncTask.cancelled = true;
+                    state.asyncTask = null;
+                }
+                state.lastRaw = '';
+            }
+            const oldView = chunk.querySelector(':scope > .ai-md-fallback-view');
+            if (oldView) oldView.remove();
+        }
+
+        function commitStagingToChunk(chunk, state, rawText, staging) {
+            if (!chunk.isConnected || CFG.FIX_RAW_MARKDOWN === false) return;
+
+            const hasVisible = staging.textContent.trim().length > 0 || staging.querySelector('hr, pre, code, table') !== null;
+            if (!hasVisible) {
+                clearChunkFallback(chunk);
+                return;
+            }
+
+            const oldView = chunk.querySelector(':scope > .ai-md-fallback-view');
+            if (oldView) oldView.replaceWith(staging);
+            else chunk.appendChild(staging);
+
+            chunk.classList.add('ai-has-raw-md-fix');
+            state.lastRaw = rawText;
+            state.lastRenderAt = performance.now();
+
+            if (CFG.COPY_BLOCKQUOTE_BUTTON && typeof processBlockquote === 'function') {
+                staging.querySelectorAll('blockquote').forEach(processBlockquote);
+            }
+        }
+
+        function buildAndCommitAsync(chunk, state, rawText, outBlocks, task) {
+            const staging = document.createElement('div');
+            staging.className = 'ai-md-fallback-view';
+            attachFallbackViewDelegation(staging);
+
+            const totalHtmlLen = outBlocks.reduce((acc, s) => acc + s.length, 0);
+            if (totalHtmlLen <= 160000) {
+                staging.innerHTML = outBlocks.join('');
+                commitStagingToChunk(chunk, state, rawText, staging);
+                return;
+            }
+
+            // Для гигантских ответов вставляем DOM порциями по кадрам, не замораживая вкладку
+            let bIdx = 0;
+            const insertBatch = () => {
+                if (task.cancelled || !chunk.isConnected || CFG.FIX_RAW_MARKDOWN === false) return;
+                try {
+                    const batch = [];
+                    let batchChars = 0;
+                    while (bIdx < outBlocks.length && batchChars < 100000) {
+                        const blk = outBlocks[bIdx++];
+                        batch.push(blk);
+                        batchChars += blk.length;
+                    }
+                    if (batch.length) {
+                        staging.insertAdjacentHTML('beforeend', batch.join(''));
+                    }
+                    if (bIdx < outBlocks.length) {
+                        requestAnimationFrame(insertBatch);
+                    } else {
+                        state.asyncTask = null;
+                        commitStagingToChunk(chunk, state, rawText, staging);
+                    }
+                } catch {
+                    state.asyncTask = null;
+                    clearChunkFallback(chunk);
+                }
+            };
+            requestAnimationFrame(insertBatch);
+        }
+
         function ensureRawChunkObserver(chunk) {
             if (chunk._aiRawMdObs) return;
             const obs = new MutationObserver((muts) => {
@@ -6206,12 +6400,24 @@
                 }
                 if (!external) return;
 
-                const state = chunk._aiRawMdState || (chunk._aiRawMdState = { lastRaw: '', lastRenderAt: 0, timer: null, blockCollapsed: new Map() });
-                clearTimeout(state.timer);
+                // Если Angular перерисовал детей chunk и удалил view — мгновенно снимаем скрывающий класс
+                if (chunk.classList.contains('ai-has-raw-md-fix') && !chunk.querySelector(':scope > .ai-md-fallback-view')) {
+                    chunk.classList.remove('ai-has-raw-md-fix');
+                }
+
+                const state = chunk._aiRawMdState || (chunk._aiRawMdState = {
+                    lastRaw: '', lastRenderAt: 0, timer: null, asyncTask: null, blockCollapsed: new Map()
+                });
+
+                const approxLen = state.lastRaw.length || (chunk.textContent ? chunk.textContent.length : 0);
+                const minInterval = approxLen > 120000 ? 1200 : (approxLen > 45000 ? 800 : 450);
                 const elapsed = performance.now() - state.lastRenderAt;
+
+                clearTimeout(state.timer);
                 state.timer = setTimeout(() => {
+                    state.timer = null;
                     checkRawMarkdownChunk(chunk);
-                }, elapsed > 450 ? 60 : 450);
+                }, elapsed > minInterval ? 80 : minInterval);
             });
 
             obs.observe(chunk, { childList: true, subtree: true, characterData: true });
@@ -6220,47 +6426,84 @@
 
         function checkRawMarkdownChunk(chunk) {
             if (!chunk || !chunk.isConnected) return;
+            if (CFG.FIX_RAW_MARKDOWN === false) {
+                clearChunkFallback(chunk);
+                return;
+            }
             if (chunk.closest('ms-thought-chunk')) return;
             const turn = chunk.closest('ms-chat-turn');
             if (!turn || !isModelChatTurn(turn)) return;
 
-            const rawText = extractRawMarkdownFromDom(chunk);
-            const state = chunk._aiRawMdState || (chunk._aiRawMdState = { lastRaw: '', lastRenderAt: 0, timer: null, blockCollapsed: new Map() });
+            let rawText = '';
+            try {
+                rawText = extractRawMarkdownFromDom(chunk);
+            } catch {
+                clearChunkFallback(chunk);
+                return;
+            }
+
+            const state = chunk._aiRawMdState || (chunk._aiRawMdState = {
+                lastRaw: '', lastRenderAt: 0, timer: null, asyncTask: null, blockCollapsed: new Map()
+            });
 
             if (!isBrokenPlainMarkdown(chunk, rawText)) {
-                if (chunk.classList.contains('ai-has-raw-md-fix')) {
-                    chunk.classList.remove('ai-has-raw-md-fix');
-                    const oldView = chunk.querySelector(':scope > .ai-md-fallback-view');
-                    if (oldView) oldView.remove();
-                }
+                clearChunkFallback(chunk);
                 if (rawText.length >= 250) ensureRawChunkObserver(chunk);
                 return;
             }
 
             ensureRawChunkObserver(chunk);
 
-            let view = chunk.querySelector(':scope > .ai-md-fallback-view');
-            if (view && state.lastRaw === rawText) {
+            const existingView = chunk.querySelector(':scope > .ai-md-fallback-view');
+            if (existingView && state.lastRaw === rawText && existingView.textContent.trim().length > 0) {
                 chunk.classList.add('ai-has-raw-md-fix');
                 return;
             }
 
-            state.lastRaw = rawText;
-            state.lastRenderAt = performance.now();
-
-            if (!view) {
-                view = document.createElement('div');
-                view.className = 'ai-md-fallback-view';
-                attachFallbackViewDelegation(view);
-                chunk.appendChild(view);
+            if (state.asyncTask) {
+                if (state.asyncTask.rawText === rawText) return;
+                state.asyncTask.cancelled = true;
+                state.asyncTask = null;
             }
 
-            view.innerHTML = renderMarkdownFallbackHtml(rawText, state);
-            chunk.classList.add('ai-has-raw-md-fix');
+            const lines = rawText.replace(/\r\n?/g, '\n').split('\n');
+            const useAsync = lines.length > 1200 || rawText.length > 60000;
 
-            if (CFG.COPY_BLOCKQUOTE_BUTTON && typeof processBlockquote === 'function') {
-                view.querySelectorAll('blockquote').forEach(processBlockquote);
+            if (!useAsync) {
+                try {
+                    const ctx = createParserContext(lines, state, 0);
+                    parseNextBlocks(ctx, 0);
+                    const staging = document.createElement('div');
+                    staging.className = 'ai-md-fallback-view';
+                    attachFallbackViewDelegation(staging);
+                    staging.innerHTML = ctx.out.join('');
+                    commitStagingToChunk(chunk, state, rawText, staging);
+                } catch {
+                    clearChunkFallback(chunk);
+                }
+                return;
             }
+
+            // Асинхронный time-sliced парсинг для сверхдлинных сообщений (пока строится, виден нативный текст)
+            const task = { rawText, cancelled: false };
+            state.asyncTask = task;
+            const ctx = createParserContext(lines, state, 0);
+
+            const step = () => {
+                if (task.cancelled || !chunk.isConnected || CFG.FIX_RAW_MARKDOWN === false) return;
+                try {
+                    const done = parseNextBlocks(ctx, 10);
+                    if (!done) {
+                        requestAnimationFrame(step);
+                        return;
+                    }
+                    buildAndCommitAsync(chunk, state, rawText, ctx.out, task);
+                } catch {
+                    if (state.asyncTask === task) state.asyncTask = null;
+                    clearChunkFallback(chunk);
+                }
+            };
+            requestAnimationFrame(step);
         }
 
         const pendingChunks = new Set();
@@ -6275,10 +6518,16 @@
             });
         }
 
-        function startRawMdObserver() {
-            injectRawMdStyles();
+        function rescanAllChunks() {
             document.querySelectorAll('ms-text-chunk').forEach(tc => pendingChunks.add(tc));
             if (pendingChunks.size) scheduleRawFlush();
+        }
+
+        document.addEventListener('ai-opt-raw-md-toggle', rescanAllChunks);
+
+        function startRawMdObserver() {
+            injectRawMdStyles();
+            rescanAllChunks();
 
             const obs = new MutationObserver((mutations) => {
                 let hasWork = false;
@@ -6288,7 +6537,7 @@
 
                     const targetEl = m.target && m.target.nodeType === 1 ? m.target : null;
                     if (targetEl) {
-                        if (targetEl.closest('.ai-md-fallback-view, ms-thought-chunk, ms-run-settings, aside, .cdk-overlay-container, #ai-toast-stack')) continue;
+                        if (targetEl.closest('.ai-md-fallback-view, ms-thought-chunk, ms-run-settings, aside, .cdk-overlay-container, #ai-toast-stack, #ai-cc-popover')) continue;
                         const pTc = targetEl.closest('ms-text-chunk');
                         if (pTc) {
                             pendingChunks.add(pTc);
@@ -6304,11 +6553,7 @@
                         if (tag === 'MS-TEXT-CHUNK') {
                             pendingChunks.add(node);
                             hasWork = true;
-                        } else if (
-                            tag === 'MS-CHAT-TURN' || tag === 'MS-CHAT-SESSION' ||
-                            tag === 'MS-PROMPT-RENDERER' || tag === 'MS-CHUNK-EDITOR' ||
-                            tag === 'MS-PROMPT-CHUNK' || tag === 'DIV' || tag === 'SECTION' || tag === 'MAIN'
-                        ) {
+                        } else if (node.firstElementChild && !node.closest('ms-thought-chunk, ms-run-settings, aside, .cdk-overlay-container, #ai-toast-stack, #ai-cc-popover')) {
                             const tcs = node.querySelectorAll('ms-text-chunk');
                             for (let k = 0; k < tcs.length; k++) pendingChunks.add(tcs[k]);
                             if (tcs.length) hasWork = true;
