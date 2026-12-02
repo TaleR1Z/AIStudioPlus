@@ -1280,9 +1280,12 @@
             });
 
             const obs = new MutationObserver((mutations) => {
+                const seenTargets = new Set();
                 for (let i = 0; i < mutations.length; i++) {
                     const t = mutations[i].target;
-                    const el = t && t.nodeType === 1 ? t : t?.parentElement;
+                    if (!t || seenTargets.has(t)) continue;
+                    seenTargets.add(t);
+                    const el = t.nodeType === 1 ? t : t.parentElement;
                     if (el && el.closest('#ai-cc-popover, #ai-tweaks-nav-btn, ms-chat-turn, .cdk-overlay-container, #ai-toast-stack')) continue;
                     scheduleMountCheck();
                     return;
@@ -1344,9 +1347,9 @@
             contain: layout style !important;
         }
 
-        /* Защита от лагов при открытии больших кодов */
+        /* Защита от лагов при открытии и стриминге больших кодов */
         ms-code-block pre {
-            contain: layout style !important;
+            contain: layout style paint !important;
         }
 
         /* Скрытие белых листов превью вложений */
@@ -1364,18 +1367,11 @@
             contain: layout style !important;
         }
 
-        /* Отключение тяжелых эффектов (специфичность 0 через :where) */
-        :where(ms-chat-turn *:not(
+        /* Отключение тяжелых эффектов без перебора тысяч span подсветки синтаксиса */
+        :where(ms-chat-turn :is(div, button, a, p, li, section, article, mat-icon, ms-code-block, ms-file-chunk):not(
             mat-progress-spinner, mat-progress-spinner *,
             [role="progressbar"], [role="progressbar"] *,
-            ms-thought-chunk, ms-thought-chunk > div, ms-thought-chunk > div > *,
-            ms-thought-chunk .mat-accordion, ms-thought-chunk .mat-expansion-panel,
-            ms-thought-chunk .mat-expansion-panel-content, ms-thought-chunk .mat-expansion-panel-content-wrapper,
-            ms-thought-chunk .mat-expansion-panel-body,
-            ms-thought-chunk mat-expansion-panel-header, ms-thought-chunk mat-expansion-panel-header *,
-            ms-thought-chunk .mat-expansion-indicator, ms-thought-chunk .mat-expansion-indicator *,
-            .thinking-progress-icon, .thinking-progress-icon *,
-            .thinking-shimmer,
+            ms-thought-chunk, ms-thought-chunk *,
             .ai-copy-animatable, .ai-copy-animatable *,
             .ai-bq-animatable, .ai-bq-animatable *
         )) {
@@ -4540,11 +4536,21 @@
 
         const iconBox = document.createElement('div');
         iconBox.className = 'ai-toast-icon';
-        iconBox.innerHTML = `
-            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round">
-                <polyline class="ai-toast-check-path" points="4.5 12.75 9.5 17.5 19.5 6.5"></polyline>
-            </svg>
-        `;
+        const svgNS = 'http://www.w3.org/2000/svg';
+        const svg = document.createElementNS(svgNS, 'svg');
+        svg.setAttribute('viewBox', '0 0 24 24');
+        svg.setAttribute('width', '14');
+        svg.setAttribute('height', '14');
+        svg.setAttribute('fill', 'none');
+        svg.setAttribute('stroke', 'currentColor');
+        svg.setAttribute('stroke-width', '2.6');
+        svg.setAttribute('stroke-linecap', 'round');
+        svg.setAttribute('stroke-linejoin', 'round');
+        const poly = document.createElementNS(svgNS, 'polyline');
+        poly.setAttribute('class', 'ai-toast-check-path');
+        poly.setAttribute('points', '4.5 12.75 9.5 17.5 19.5 6.5');
+        svg.appendChild(poly);
+        iconBox.appendChild(svg);
 
         const titleEl = document.createElement('span');
         titleEl.className = 'ai-toast-title';
@@ -4601,7 +4607,7 @@
             'button[aria-label*="Copy" i], ' +
             'button[mattooltip*="Copy" i]'
         );
-        if (direct && !direct.closest('#ai-file-reader-modal, .ai-bq-copy-btn')) return direct;
+        if (direct && !direct.closest('#ai-file-reader-modal, .ai-bq-copy-btn, .ai-md-code-btn')) return direct;
 
         const mdSpan = target.closest('.copy-markdown-button');
         if (mdSpan) {
@@ -4609,18 +4615,18 @@
         }
 
         const anyBtn = target.closest('button, [role="menuitem"]');
-        if (!anyBtn || anyBtn.closest('#ai-file-reader-modal, #ai-toast-stack, .ai-bq-copy-btn')) return null;
+        if (!anyBtn || anyBtn.closest('#ai-file-reader-modal, #ai-toast-stack, .ai-bq-copy-btn, .ai-md-code-btn')) return null;
 
         if (anyBtn.querySelector('.copy-markdown-button')) return anyBtn;
 
-        const icon = anyBtn.querySelector('mat-icon, .material-symbols-outlined, .material-icons');
+        const icon = anyBtn.querySelector('mat-icon, .material-symbols-outlined, .material-icons, .google-symbols');
         if (icon) {
             const iconName = (icon.textContent || '').trim();
             if (iconName === 'content_copy' || iconName === 'file_copy') return anyBtn;
         }
 
         const btnText = (anyBtn.textContent || '').trim();
-        if (btnText.length > 0 && btnText.length <= 36 && /\bcopy\b|копировать/i.test(btnText)) {
+        if (btnText.length > 0 && btnText.length <= 48 && /\bcopy\b|копировать/i.test(btnText)) {
             return anyBtn;
         }
 
@@ -4916,15 +4922,41 @@
         btn.className = 'ai-bq-copy-btn ai-bq-animatable';
         btn.setAttribute('aria-label', 'Скопировать цитату без разметки');
         btn.dataset.tip = 'Копировать';
-        btn.innerHTML = `
-            <svg class="ai-bq-ico ai-bq-ico-copy" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <rect x="9" y="9" width="11" height="11" rx="2.2"></rect>
-                <path d="M5 15H4.2A2.2 2.2 0 0 1 2 12.8V4.2A2.2 2.2 0 0 1 4.2 2h8.6A2.2 2.2 0 0 1 15 4.2V5"></path>
-            </svg>
-            <svg class="ai-bq-ico ai-bq-ico-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <polyline class="ai-bq-check-path" points="4.5 12.75 9.5 17.5 19.5 6.5"></polyline>
-            </svg>
-        `;
+        const svgNS = 'http://www.w3.org/2000/svg';
+        const svgCopy = document.createElementNS(svgNS, 'svg');
+        svgCopy.setAttribute('class', 'ai-bq-ico ai-bq-ico-copy');
+        svgCopy.setAttribute('viewBox', '0 0 24 24');
+        svgCopy.setAttribute('fill', 'none');
+        svgCopy.setAttribute('stroke', 'currentColor');
+        svgCopy.setAttribute('stroke-width', '1.9');
+        svgCopy.setAttribute('stroke-linecap', 'round');
+        svgCopy.setAttribute('stroke-linejoin', 'round');
+        svgCopy.setAttribute('aria-hidden', 'true');
+        const rect = document.createElementNS(svgNS, 'rect');
+        rect.setAttribute('x', '9');
+        rect.setAttribute('y', '9');
+        rect.setAttribute('width', '11');
+        rect.setAttribute('height', '11');
+        rect.setAttribute('rx', '2.2');
+        const path = document.createElementNS(svgNS, 'path');
+        path.setAttribute('d', 'M5 15H4.2A2.2 2.2 0 0 1 2 12.8V4.2A2.2 2.2 0 0 1 4.2 2h8.6A2.2 2.2 0 0 1 15 4.2V5');
+        svgCopy.append(rect, path);
+
+        const svgCheck = document.createElementNS(svgNS, 'svg');
+        svgCheck.setAttribute('class', 'ai-bq-ico ai-bq-ico-check');
+        svgCheck.setAttribute('viewBox', '0 0 24 24');
+        svgCheck.setAttribute('fill', 'none');
+        svgCheck.setAttribute('stroke', 'currentColor');
+        svgCheck.setAttribute('stroke-width', '2.5');
+        svgCheck.setAttribute('stroke-linecap', 'round');
+        svgCheck.setAttribute('stroke-linejoin', 'round');
+        svgCheck.setAttribute('aria-hidden', 'true');
+        const poly = document.createElementNS(svgNS, 'polyline');
+        poly.setAttribute('class', 'ai-bq-check-path');
+        poly.setAttribute('points', '4.5 12.75 9.5 17.5 19.5 6.5');
+        svgCheck.appendChild(poly);
+
+        btn.append(svgCopy, svgCheck);
 
         btn.addEventListener('click', (e) => {
             e.preventDefault();
@@ -4988,18 +5020,41 @@
                 background: rgba(0, 0, 0, 0.78); z-index: 999999; align-items: center;
                 justify-content: center;
             `;
-            modalEl.innerHTML = `
-                <div style="background: #1e1f22; border: 1px solid #3c4043; border-radius: 12px; width: 80vw; max-width: 900px; height: 80vh; display: flex; flex-direction: column; overflow: hidden; box-shadow: 0 12px 32px rgba(0,0,0,0.6);">
-                    <div style="padding: 12px 20px; background: #2b2d31; border-bottom: 1px solid #3c4043; display: flex; justify-content: space-between; align-items: center;">
-                        <span id="ai-modal-title" style="color: #e3e3e3; font-weight: 600; font-family: monospace; font-size: 14px;">Документ</span>
-                        <div style="display: flex; gap: 10px;">
-                            <button id="ai-modal-copy" type="button" style="background: #3c4043; color: #fff; border: none; padding: 6px 14px; border-radius: 6px; cursor: pointer; font-size: 12px;">Копировать</button>
-                            <button id="ai-modal-close" type="button" style="background: #da373c; color: #fff; border: none; padding: 6px 14px; border-radius: 6px; cursor: pointer; font-size: 12px;">Закрыть</button>
-                        </div>
-                    </div>
-                    <textarea id="ai-modal-text" readonly style="flex: 1; background: #141517; color: #dcdcdc; border: none; padding: 16px; font-family: Consolas, monospace; font-size: 13px; line-height: 1.5; resize: none; outline: none; white-space: pre;"></textarea>
-                </div>
-            `;
+            const box = document.createElement('div');
+            box.style.cssText = 'background: #1e1f22; border: 1px solid #3c4043; border-radius: 12px; width: 80vw; max-width: 900px; height: 80vh; display: flex; flex-direction: column; overflow: hidden; box-shadow: 0 12px 32px rgba(0,0,0,0.6);';
+
+            const head = document.createElement('div');
+            head.style.cssText = 'padding: 12px 20px; background: #2b2d31; border-bottom: 1px solid #3c4043; display: flex; justify-content: space-between; align-items: center;';
+
+            const titleSpan = document.createElement('span');
+            titleSpan.id = 'ai-modal-title';
+            titleSpan.style.cssText = 'color: #e3e3e3; font-weight: 600; font-family: monospace; font-size: 14px;';
+            titleSpan.textContent = 'Документ';
+
+            const actions = document.createElement('div');
+            actions.style.cssText = 'display: flex; gap: 10px;';
+
+            const copyBtn = document.createElement('button');
+            copyBtn.id = 'ai-modal-copy';
+            copyBtn.type = 'button';
+            copyBtn.style.cssText = 'background: #3c4043; color: #fff; border: none; padding: 6px 14px; border-radius: 6px; cursor: pointer; font-size: 12px;';
+            copyBtn.textContent = 'Копировать';
+
+            const closeBtn = document.createElement('button');
+            closeBtn.id = 'ai-modal-close';
+            closeBtn.type = 'button';
+            closeBtn.style.cssText = 'background: #da373c; color: #fff; border: none; padding: 6px 14px; border-radius: 6px; cursor: pointer; font-size: 12px;';
+            closeBtn.textContent = 'Закрыть';
+
+            const ta = document.createElement('textarea');
+            ta.id = 'ai-modal-text';
+            ta.readOnly = true;
+            ta.style.cssText = 'flex: 1; background: #141517; color: #dcdcdc; border: none; padding: 16px; font-family: Consolas, monospace; font-size: 13px; line-height: 1.5; resize: none; outline: none; white-space: pre;';
+
+            actions.append(copyBtn, closeBtn);
+            head.append(titleSpan, actions);
+            box.append(head, ta);
+            modalEl.appendChild(box);
             document.body.appendChild(modalEl);
 
             const closeModal = () => { modalEl.style.display = 'none'; };
@@ -5102,13 +5157,20 @@
         if (!b) {
             b = document.createElement('div');
             b.id = 'ai-frozen-banner';
-            b.innerHTML = `
-                <span class="ai-frozen-text"></span>
-                <div class="ai-frozen-actions">
-                    <button type="button" data-act="more">+10 сообщений</button>
-                    <button type="button" data-act="all">Показать все</button>
-                </div>
-            `;
+            const fText = document.createElement('span');
+            fText.className = 'ai-frozen-text';
+            const fActions = document.createElement('div');
+            fActions.className = 'ai-frozen-actions';
+            const btnMore = document.createElement('button');
+            btnMore.type = 'button';
+            btnMore.dataset.act = 'more';
+            btnMore.textContent = '+10 сообщений';
+            const btnAll = document.createElement('button');
+            btnAll.type = 'button';
+            btnAll.dataset.act = 'all';
+            btnAll.textContent = 'Показать все';
+            fActions.append(btnMore, btnAll);
+            b.append(fText, fActions);
             b.addEventListener('click', (ev) => {
                 const actBtn = ev.target.closest('button[data-act]');
                 if (!actBtn) return;
@@ -5132,7 +5194,7 @@
     }
 
     /* ---------------- 8. ПЕРЕХВАТ ПЛАШЕК И ОПТИМИЗИРОВАННЫЙ OBSERVER ---------------- */
-    const SNACK_SELECTOR = 'snack-bar-container, mat-snack-bar-container, .mat-mdc-snack-bar-container, [class*="snack-bar"], [class*="snackbar"]';
+    const SNACK_SELECTOR = 'snack-bar-container, mat-snack-bar-container, .mat-mdc-snack-bar-container, simple-snack-bar, .mat-mdc-simple-snack-bar, [class*="snack-bar"], [class*="snackbar"]';
     const pendingCodeBlocks = new Set();
     const pendingFileCards = new Set();
     const pendingBlockquotes = new Set();
@@ -5377,6 +5439,7 @@
 
         const observer = new MutationObserver((mutations) => {
             let hasWork = false;
+            const skipTargetCache = new WeakMap();
 
             for (let i = 0; i < mutations.length; i++) {
                 const m = mutations[i];
@@ -5384,7 +5447,16 @@
 
                 const targetEl = m.target && m.target.nodeType === 1 ? m.target : null;
                 if (targetEl) {
-                    if (targetEl.closest('.ai-md-fallback-view, .ai-bq-copy-btn, #ai-fixed-token-badge, .ai-sys-title-wrap, .ai-think-trigger-ui, .ai-think-opt-meter, .ai-think-opt-check')) continue;
+                    let shouldSkip = skipTargetCache.get(targetEl);
+                    if (shouldSkip === undefined) {
+                        shouldSkip = Boolean(targetEl.closest(
+                            'ms-code-block pre, ms-code-block code, pre.ai-md-code-pre, ' +
+                            '.ai-md-fallback-view, .ai-bq-copy-btn, #ai-fixed-token-badge, ' +
+                            '.ai-sys-title-wrap, .ai-think-trigger-ui, .ai-think-opt-meter, .ai-think-opt-check'
+                        ));
+                        skipTargetCache.set(targetEl, shouldSkip);
+                    }
+                    if (shouldSkip) continue;
                     if (CFG.COPY_ANIMATIONS) {
                         const snack = targetEl.closest(SNACK_SELECTOR);
                         if (snack) handleNativeToast(snack);
@@ -5817,6 +5889,7 @@
             .ai-md-code-btn.is-copied { color: #4ade80 !important; }
 
             .ai-md-code-pre {
+                contain: layout style paint !important;
                 margin: 0 !important;
                 padding: 12px 14px !important;
                 max-height: 450px !important;
@@ -6324,10 +6397,8 @@
             return out;
         }
 
-        function isBrokenPlainMarkdown(chunk, rawText) {
-            if (!rawText || rawText.length < 80) return false;
-
-            const nativeRendered = chunk.querySelector(
+        function hasNativeMarkdownRendered(chunk) {
+            return Boolean(chunk.querySelector(
                 ':scope > :not(.ai-md-fallback-view) h1, ' +
                 ':scope > :not(.ai-md-fallback-view) h2, ' +
                 ':scope > :not(.ai-md-fallback-view) h3, ' +
@@ -6342,8 +6413,11 @@
                 ':scope > :not(.ai-md-fallback-view) blockquote, ' +
                 ':scope > :not(.ai-md-fallback-view) table, ' +
                 ':scope > :not(.ai-md-fallback-view) hr'
-            );
-            if (nativeRendered) return false;
+            ));
+        }
+
+        function isBrokenPlainMarkdown(rawText) {
+            if (!rawText || rawText.length < 80) return false;
 
             let score = 0;
             if (/(?:^|\n)[ \t]*(?:```|~~~)[a-z0-9_+-]*[ \t]*\n/i.test(rawText)) score += 2;
@@ -6451,7 +6525,7 @@
                 for (let i = 0; i < muts.length; i++) {
                     const t = muts[i].target;
                     const el = t && t.nodeType === 1 ? t : t?.parentElement;
-                    if (el && el.closest('.ai-md-fallback-view')) continue;
+                    if (el && el.closest('.ai-md-fallback-view, ms-code-block pre, ms-code-block code')) continue;
                     external = true;
                     break;
                 }
@@ -6490,6 +6564,12 @@
             const turn = chunk.closest('ms-chat-turn');
             if (!turn || !isModelChatTurn(turn)) return;
 
+            // Ранний выход ДО обхода DOM: если нативный Markdown/код уже отрендерен, ничего не парсим
+            if (hasNativeMarkdownRendered(chunk)) {
+                clearChunkFallback(chunk);
+                return;
+            }
+
             ensureRawChunkObserver(chunk);
 
             let rawText = '';
@@ -6505,7 +6585,7 @@
                 lastRaw: '', lastRenderAt: 0, timer: null, asyncTask: null, blockCollapsed: new Map()
             });
 
-            if (!isBrokenPlainMarkdown(chunk, rawText)) {
+            if (!isBrokenPlainMarkdown(rawText)) {
                 clearChunkFallback(chunk);
                 return;
             }
@@ -6566,20 +6646,39 @@
         }
 
         const pendingChunks = new Set();
-        let flushTimer = null;
+        let flushRaf = null;
+        let flushDelayTimer = null;
 
-        function scheduleRawFlush() {
-            if (flushTimer) return;
-            flushTimer = requestAnimationFrame(() => {
-                flushTimer = null;
-                pendingChunks.forEach(checkRawMarkdownChunk);
-                pendingChunks.clear();
-            });
+        function runRawFlush() {
+            flushRaf = null;
+            flushDelayTimer = null;
+            pendingChunks.forEach(checkRawMarkdownChunk);
+            pendingChunks.clear();
+        }
+
+        function scheduleRawFlush(throttled) {
+            if (flushRaf) return;
+            if (!throttled) {
+                if (flushDelayTimer) {
+                    clearTimeout(flushDelayTimer);
+                    flushDelayTimer = null;
+                }
+                flushRaf = requestAnimationFrame(runRawFlush);
+                return;
+            }
+            if (!flushDelayTimer) {
+                flushDelayTimer = setTimeout(() => {
+                    flushDelayTimer = null;
+                    if (!flushRaf && pendingChunks.size) {
+                        flushRaf = requestAnimationFrame(runRawFlush);
+                    }
+                }, 250);
+            }
         }
 
         function rescanAllChunks() {
             document.querySelectorAll('ms-text-chunk').forEach(tc => pendingChunks.add(tc));
-            if (pendingChunks.size) scheduleRawFlush();
+            if (pendingChunks.size) scheduleRawFlush(false);
         }
 
         document.addEventListener('ai-opt-raw-md-toggle', rescanAllChunks);
@@ -6588,18 +6687,29 @@
             injectRawMdStyles();
             rescanAllChunks();
 
+            const IGNORE_SELECTOR = 'ms-code-block, pre, code, .ai-md-fallback-view, ms-thought-chunk, ms-run-settings, aside, .cdk-overlay-container, #ai-toast-stack, #ai-cc-popover';
+
             const obs = new MutationObserver((mutations) => {
-                let hasWork = false;
+                let hasImmediate = false;
+                let hasThrottled = false;
+                const skipTargetCache = new WeakMap();
+
+                const getChunkIfRelevant = (el) => {
+                    if (!el) return null;
+                    let cached = skipTargetCache.get(el);
+                    if (cached !== undefined) return cached;
+                    const res = el.closest(IGNORE_SELECTOR) ? null : el.closest('ms-text-chunk');
+                    skipTargetCache.set(el, res);
+                    return res;
+                };
+
                 for (let i = 0; i < mutations.length; i++) {
                     const m = mutations[i];
                     if (m.type === 'characterData') {
-                        const pEl = m.target?.parentElement;
-                        if (pEl && !pEl.closest('.ai-md-fallback-view, ms-thought-chunk, ms-run-settings, aside, .cdk-overlay-container, #ai-toast-stack, #ai-cc-popover')) {
-                            const pTc = pEl.closest('ms-text-chunk');
-                            if (pTc) {
-                                pendingChunks.add(pTc);
-                                hasWork = true;
-                            }
+                        const pTc = getChunkIfRelevant(m.target?.parentElement);
+                        if (pTc) {
+                            pendingChunks.add(pTc);
+                            hasThrottled = true;
                         }
                         continue;
                     }
@@ -6607,11 +6717,12 @@
 
                     const targetEl = m.target && m.target.nodeType === 1 ? m.target : null;
                     if (targetEl) {
-                        if (targetEl.closest('.ai-md-fallback-view, ms-thought-chunk, ms-run-settings, aside, .cdk-overlay-container, #ai-toast-stack, #ai-cc-popover')) continue;
-                        const pTc = targetEl.closest('ms-text-chunk');
+                        const pTc = getChunkIfRelevant(targetEl);
                         if (pTc) {
                             pendingChunks.add(pTc);
-                            hasWork = true;
+                            hasThrottled = true;
+                        } else if (targetEl.closest(IGNORE_SELECTOR)) {
+                            continue;
                         }
                     }
 
@@ -6622,15 +6733,18 @@
                         const tag = node.tagName;
                         if (tag === 'MS-TEXT-CHUNK') {
                             pendingChunks.add(node);
-                            hasWork = true;
-                        } else if (node.firstElementChild && !node.closest('ms-thought-chunk, ms-run-settings, aside, .cdk-overlay-container, #ai-toast-stack, #ai-cc-popover')) {
+                            hasImmediate = true;
+                        } else if (tag === 'MS-CODE-BLOCK' || tag === 'PRE' || tag === 'CODE' || tag === 'SPAN') {
+                            continue;
+                        } else if (node.firstElementChild && !node.closest(IGNORE_SELECTOR)) {
                             const tcs = node.querySelectorAll('ms-text-chunk');
                             for (let k = 0; k < tcs.length; k++) pendingChunks.add(tcs[k]);
-                            if (tcs.length) hasWork = true;
+                            if (tcs.length) hasImmediate = true;
                         }
                     }
                 }
-                if (hasWork) scheduleRawFlush();
+                if (hasImmediate) scheduleRawFlush(false);
+                else if (hasThrottled) scheduleRawFlush(true);
             });
 
             obs.observe(document.body, { childList: true, subtree: true, characterData: true });
@@ -7211,12 +7325,16 @@
             syncToolChips(true);
 
             const obs = new MutationObserver((mutations) => {
+                const seenTargets = new Set();
                 for (let i = 0; i < mutations.length; i++) {
                     const m = mutations[i];
                     if (m.type !== 'childList' || (!m.addedNodes.length && !m.removedNodes.length)) continue;
 
                     const t = m.target;
-                    const el = t && t.nodeType === 1 ? t : t?.parentElement;
+                    if (!t || seenTargets.has(t)) continue;
+                    seenTargets.add(t);
+
+                    const el = t.nodeType === 1 ? t : t.parentElement;
                     if (!el) continue;
                     if (el.closest('.ai-tool-chip-ghost, .ai-md-fallback-view, ms-chat-turn, ms-run-settings, ms-system-instructions, .cdk-overlay-container, #ai-toast-stack')) {
                         continue;
