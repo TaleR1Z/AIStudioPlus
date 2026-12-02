@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AI Studio+
 // @namespace    https://github.com/TaleR1Z
-// @version      5.3.0
+// @version      5.4.0
 // @description  Панель управления модулями, анимации и оптимизация интерфейса Google AI Studio.
 // @author       TaleR1Z
 // @match        https://aistudio.google.com/*
@@ -5839,6 +5839,7 @@
         const RE_QUOTE       = /^[ \t]*>[ \t]?/;
         const RE_LIST        = /^([ \t]*)([-*+]|\d+\.)[ \t]+(.+)$/;
         const RE_TABLE_SEP   = /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)+\|?\s*$/;
+        const INLINE_RE_SRC  = '\\u0000MDC(\\d+)\\u0000|\\[([^\\]\\n]+)\\]\\((https?:\\/\\/[^\\s)]+)\\)|\\*\\*\\*([^*\\n]+?)\\*\\*\\*|\\*\\*([^*\\n]+?)\\*\\*|__([^_\\n]+?)__|~~([^~\\n]+?)~~|(^|[\\s(>\\[,;:])\\*([^*\\n]+?)\\*(?=[\\s).,;:<\\]!?]|$)|(^|[\\s(>\\[,;:])_([^_\\n]+?)_(?=[\\s).,;:<\\]!?]|$)';
 
         function injectRawMdStyles() {
             if (document.getElementById('ai-studio-raw-md-styles')) return;
@@ -5851,14 +5852,6 @@
             st.id = 'ai-studio-raw-md-styles';
             st.textContent = RAW_MD_CSS;
             target.appendChild(st);
-        }
-
-        function escHtml(str) {
-            return String(str || '')
-                .replace(/&/g, '&amp;')
-                .replace(/</g, '&lt;')
-                .replace(/>/g, '&gt;')
-                .replace(/"/g, '&quot;');
         }
 
         // Линейный O(N) разбор инлайн-кода без backtracking на непарных бэктиках
@@ -5901,9 +5894,8 @@
                 }
 
                 if (closeIdx !== -1) {
-                    const body = s.slice(i + tickLen, closeIdx).trim();
                     const idx = codeTokens.length;
-                    codeTokens.push(`<code>${escHtml(body)}</code>`);
+                    codeTokens.push(s.slice(i + tickLen, closeIdx).trim());
                     out += `\u0000MDC${idx}\u0000`;
                     i = closeIdx + tickLen;
                 } else {
@@ -5915,28 +5907,76 @@
             return out;
         }
 
-        function renderInlineMd(rawText) {
+        function appendInlineRuns(parent, s, codeTokens, depth) {
+            if (!s) return;
+            if (depth >= 5) {
+                parent.appendChild(document.createTextNode(
+                    codeTokens.length ? s.replace(/\u0000MDC(\d+)\u0000/g, (_, idx) => codeTokens[Number(idx)] || '') : s
+                ));
+                return;
+            }
+
+            const re = new RegExp(INLINE_RE_SRC, 'g');
+            let lastPos = 0;
+            let m;
+
+            while ((m = re.exec(s)) !== null) {
+                if (m.index > lastPos) {
+                    parent.appendChild(document.createTextNode(s.slice(lastPos, m.index)));
+                }
+
+                if (m[1] !== undefined) {
+                    const codeEl = document.createElement('code');
+                    codeEl.textContent = codeTokens[Number(m[1])] || '';
+                    parent.appendChild(codeEl);
+                } else if (m[2] !== undefined) {
+                    const a = document.createElement('a');
+                    a.href = m[3];
+                    a.target = '_blank';
+                    a.rel = 'noopener noreferrer';
+                    appendInlineRuns(a, m[2], codeTokens, depth + 1);
+                    parent.appendChild(a);
+                } else if (m[4] !== undefined) {
+                    const strong = document.createElement('strong');
+                    const em = document.createElement('em');
+                    appendInlineRuns(em, m[4], codeTokens, depth + 1);
+                    strong.appendChild(em);
+                    parent.appendChild(strong);
+                } else if (m[5] !== undefined || m[6] !== undefined) {
+                    const strong = document.createElement('strong');
+                    appendInlineRuns(strong, m[5] !== undefined ? m[5] : m[6], codeTokens, depth + 1);
+                    parent.appendChild(strong);
+                } else if (m[7] !== undefined) {
+                    const del = document.createElement('del');
+                    appendInlineRuns(del, m[7], codeTokens, depth + 1);
+                    parent.appendChild(del);
+                } else if (m[9] !== undefined || m[11] !== undefined) {
+                    const prefix = m[9] !== undefined ? m[8] : m[10];
+                    const inner = m[9] !== undefined ? m[9] : m[11];
+                    if (prefix) parent.appendChild(document.createTextNode(prefix));
+                    const em = document.createElement('em');
+                    appendInlineRuns(em, inner, codeTokens, depth + 1);
+                    parent.appendChild(em);
+                }
+
+                lastPos = re.lastIndex;
+            }
+
+            if (lastPos < s.length) {
+                parent.appendChild(document.createTextNode(s.slice(lastPos)));
+            }
+        }
+
+        function appendInlineMdDom(parent, rawText) {
             const str = String(rawText || '');
-            // Защита от зависания на гигантских неразбитых строках (напр. минифицированный JSON/код)
-            if (str.length > 6000) return escHtml(str);
-
+            if (!str) return;
+            if (str.length > 6000) {
+                parent.appendChild(document.createTextNode(str));
+                return;
+            }
             const codeTokens = [];
-            let work = extractInlineCodeLinear(str, codeTokens);
-
-            work = escHtml(work);
-            work = work.replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, (_, label, url) => {
-                return `<a href="${url}" target="_blank" rel="noopener noreferrer">${label}</a>`;
-            });
-            work = work.replace(/\*\*\*([^*\n]+?)\*\*\*/g, '<strong><em>$1</em></strong>');
-            work = work.replace(/\*\*([^*\n]+?)\*\*/g, '<strong>$1</strong>');
-            work = work.replace(/__([^_\n]+?)__/g, '<strong>$1</strong>');
-            work = work.replace(/~~([^~\n]+?)~~/g, '<del>$1</del>');
-            work = work.replace(/(^|[\s(>\[,;:])\*([^*\n]+?)\*(?=[\s).,;:<\]!?]|$)/g, '$1<em>$2</em>');
-            work = work.replace(/(^|[\s(>\[,;:])_([^_\n]+?)_(?=[\s).,;:<\]!?]|$)/g, '$1<em>$2</em>');
-
-            return codeTokens.length
-                ? work.replace(/\u0000MDC(\d+)\u0000/g, (_, idx) => codeTokens[Number(idx)] || '')
-                : work;
+            const work = extractInlineCodeLinear(str, codeTokens);
+            appendInlineRuns(parent, work, codeTokens, 0);
         }
 
         function isFenceClose(line, ch, len) {
@@ -5969,42 +6009,81 @@
             );
         }
 
-        function createParserContext(lines, state, depth) {
+        function createCodeBlockEl(idx, lang, codeLines, closed, state) {
+            const codeBody = codeLines.join('\n');
+            const lineCount = codeLines.length;
+            const manualState = state?.blockCollapsed?.get(idx);
+            const isCollapsed = manualState !== undefined
+                ? manualState
+                : (CFG.AUTO_COLLAPSE_CODE && closed && lineCount >= 8);
+
+            const box = document.createElement('div');
+            box.className = 'ai-md-code' + (isCollapsed ? ' is-collapsed' : '');
+            box.dataset.mdCodeIdx = String(idx);
+            box.dataset.lang = lang.toLowerCase();
+
+            const head = document.createElement('div');
+            head.className = 'ai-md-code-head';
+
+            const langSpan = document.createElement('span');
+            langSpan.className = 'ai-md-code-lang';
+            langSpan.textContent = `${lang || 'code'} · ${lineCount} lines`;
+
+            const actions = document.createElement('span');
+            actions.className = 'ai-md-code-actions';
+
+            const toggleBtn = document.createElement('button');
+            toggleBtn.type = 'button';
+            toggleBtn.className = 'ai-md-code-btn';
+            toggleBtn.dataset.mdAct = 'toggle';
+            toggleBtn.textContent = isCollapsed ? 'Развернуть' : 'Свернуть';
+
+            const copyBtn = document.createElement('button');
+            copyBtn.type = 'button';
+            copyBtn.className = 'ai-md-code-btn';
+            copyBtn.dataset.mdAct = 'copy';
+            copyBtn.textContent = 'Копировать';
+
+            actions.append(toggleBtn, copyBtn);
+            head.append(langSpan, actions);
+
+            const pre = document.createElement('pre');
+            pre.className = 'ai-md-code-pre';
+            const codeEl = document.createElement('code');
+            codeEl.textContent = codeBody;
+            pre.appendChild(codeEl);
+
+            box.append(head, pre);
+            return box;
+        }
+
+        function createParserContext(lines, state, depth, target) {
             return {
                 lines,
                 state,
                 depth,
+                target,
                 i: 0,
-                codeBlockIndex: 0,
-                out: []
+                codeBlockIndex: 0
             };
         }
 
-        function parseNextBlocks(ctx, timeBudgetMs) {
-            const { lines, state, depth, out } = ctx;
+        function parseNextBlocksDom(ctx, timeBudgetMs) {
+            const { lines, state, depth, target } = ctx;
             const listStack = [];
-            let listBuf = null;
+            let topListEl = null;
             const startedAt = timeBudgetMs > 0 ? performance.now() : 0;
 
-            const pushHtml = (chunk) => {
-                if (listBuf) listBuf.push(chunk);
-                else out.push(chunk);
-            };
-
             const closeAllLists = () => {
-                if (!listStack.length) return;
-                while (listStack.length > 0) {
-                    const top = listStack.pop();
-                    if (top.liOpen) listBuf.push('</li>');
-                    listBuf.push(`</${top.tag}>`);
+                if (topListEl) {
+                    target.appendChild(topListEl);
+                    topListEl = null;
                 }
-                out.push(listBuf.join(''));
-                listBuf = null;
+                listStack.length = 0;
             };
 
             while (ctx.i < lines.length) {
-                // Прерываемся по бюджету времени только на верхнем уровне между корневыми блоками
-                if (timeBudgetMs > 0 && listStack.length === 0 && out.length > 0 && (performance.now() - startedAt >= timeBudgetMs)) {
+                if (timeBudgetMs > 0 && listStack.length === 0 && target.childElementCount > 0 && (performance.now() - startedAt >= timeBudgetMs)) {
                     return false;
                 }
 
@@ -6032,29 +6111,7 @@
                         ctx.i++;
                     }
 
-                    const idx = ctx.codeBlockIndex++;
-                    const codeBody = codeLines.join('\n');
-                    const lineCount = codeLines.length;
-                    const manualState = state?.blockCollapsed?.get(idx);
-                    const isCollapsed = manualState !== undefined
-                        ? manualState
-                        : (CFG.AUTO_COLLAPSE_CODE && closed && lineCount >= 8);
-
-                    const langLabel = lang ? escHtml(lang) : 'code';
-                    const toggleText = isCollapsed ? 'Развернуть' : 'Свернуть';
-
-                    out.push(
-                        `<div class="ai-md-code${isCollapsed ? ' is-collapsed' : ''}" data-md-code-idx="${idx}" data-lang="${escHtml(lang.toLowerCase())}">` +
-                            `<div class="ai-md-code-head">` +
-                                `<span class="ai-md-code-lang">${langLabel} · ${lineCount} lines</span>` +
-                                `<span class="ai-md-code-actions">` +
-                                    `<button type="button" class="ai-md-code-btn" data-md-act="toggle">${toggleText}</button>` +
-                                    `<button type="button" class="ai-md-code-btn" data-md-act="copy">Копировать</button>` +
-                                `</span>` +
-                            `</div>` +
-                            `<pre class="ai-md-code-pre"><code>${escHtml(codeBody)}</code></pre>` +
-                        `</div>`
-                    );
+                    target.appendChild(createCodeBlockEl(ctx.codeBlockIndex++, lang, codeLines, closed, state));
                     continue;
                 }
 
@@ -6067,7 +6124,7 @@
                 // 3. Разделитель
                 if (RE_HR.test(line)) {
                     closeAllLists();
-                    out.push('<hr>');
+                    target.appendChild(document.createElement('hr'));
                     ctx.i++;
                     continue;
                 }
@@ -6076,8 +6133,9 @@
                 const headMatch = line.match(RE_HEADING);
                 if (headMatch) {
                     closeAllLists();
-                    const lvl = headMatch[1].length;
-                    out.push(`<h${lvl}>${renderInlineMd(headMatch[2])}</h${lvl}>`);
+                    const h = document.createElement(`h${headMatch[1].length}`);
+                    appendInlineMdDom(h, headMatch[2]);
+                    target.appendChild(h);
                     ctx.i++;
                     continue;
                 }
@@ -6090,13 +6148,19 @@
                         bqLines.push(lines[ctx.i].replace(RE_QUOTE, ''));
                         ctx.i++;
                     }
+                    const bq = document.createElement('blockquote');
                     if (depth >= 12) {
-                        out.push(`<blockquote><p>${bqLines.map(renderInlineMd).join('<br>')}</p></blockquote>`);
+                        const p = document.createElement('p');
+                        for (let k = 0; k < bqLines.length; k++) {
+                            if (k > 0) p.appendChild(document.createElement('br'));
+                            appendInlineMdDom(p, bqLines[k]);
+                        }
+                        bq.appendChild(p);
                     } else {
-                        const innerCtx = createParserContext(bqLines, state, depth + 1);
-                        parseNextBlocks(innerCtx, 0);
-                        out.push(`<blockquote>${innerCtx.out.join('')}</blockquote>`);
+                        const innerCtx = createParserContext(bqLines, state, depth + 1, bq);
+                        parseNextBlocksDom(innerCtx, 0);
                     }
+                    target.appendChild(bq);
                     continue;
                 }
 
@@ -6110,47 +6174,67 @@
                         rows.push(splitTableRow(lines[ctx.i]));
                         ctx.i++;
                     }
-                    let tbl = '<div class="ai-md-table-wrap"><table><thead><tr>';
-                    for (let h = 0; h < headers.length; h++) tbl += `<th>${renderInlineMd(headers[h])}</th>`;
-                    tbl += '</tr></thead><tbody>';
-                    for (let r = 0; r < rows.length; r++) {
-                        tbl += '<tr>';
-                        for (let c = 0; c < headers.length; c++) tbl += `<td>${renderInlineMd(rows[r][c] || '')}</td>`;
-                        tbl += '</tr>';
+
+                    const wrap = document.createElement('div');
+                    wrap.className = 'ai-md-table-wrap';
+                    const table = document.createElement('table');
+
+                    const thead = document.createElement('thead');
+                    const headTr = document.createElement('tr');
+                    for (let h = 0; h < headers.length; h++) {
+                        const th = document.createElement('th');
+                        appendInlineMdDom(th, headers[h]);
+                        headTr.appendChild(th);
                     }
-                    tbl += '</tbody></table></div>';
-                    out.push(tbl);
+                    thead.appendChild(headTr);
+
+                    const tbody = document.createElement('tbody');
+                    for (let r = 0; r < rows.length; r++) {
+                        const tr = document.createElement('tr');
+                        for (let c = 0; c < headers.length; c++) {
+                            const td = document.createElement('td');
+                            appendInlineMdDom(td, rows[r][c] || '');
+                            tr.appendChild(td);
+                        }
+                        tbody.appendChild(tr);
+                    }
+
+                    table.append(thead, tbody);
+                    wrap.appendChild(table);
+                    target.appendChild(wrap);
                     continue;
                 }
 
-                // 7. Списки (с вложенностью, собираются в единый корневой блок)
+                // 7. Списки (с вложенностью, чистые DOM-узлы)
                 const listMatch = line.match(RE_LIST);
                 if (listMatch) {
                     const indent = listMatch[1].replace(/\t/g, '    ').length;
                     const tag = /^\d+\./.test(listMatch[2]) ? 'ol' : 'ul';
-                    if (!listBuf) listBuf = [];
 
                     while (listStack.length > 0 && listStack[listStack.length - 1].indent > indent) {
-                        const top = listStack.pop();
-                        if (top.liOpen) listBuf.push('</li>');
-                        listBuf.push(`</${top.tag}>`);
+                        listStack.pop();
                     }
 
                     if (listStack.length === 0 || listStack[listStack.length - 1].indent < indent) {
-                        listStack.push({ tag, indent, liOpen: false });
-                        pushHtml(`<${tag}>`);
-                    } else {
-                        const curTop = listStack[listStack.length - 1];
-                        if (curTop.liOpen) {
-                            pushHtml('</li>');
-                            curTop.liOpen = false;
+                        const listEl = document.createElement(tag);
+                        if (listStack.length === 0) {
+                            topListEl = listEl;
+                        } else {
+                            const parentTop = listStack[listStack.length - 1];
+                            (parentTop.lastLi || parentTop.el).appendChild(listEl);
                         }
-                        if (curTop.tag !== tag) {
-                            listStack.pop();
-                            pushHtml(`</${curTop.tag}>`);
-                            listStack.push({ tag, indent, liOpen: false });
-                            pushHtml(`<${tag}>`);
+                        listStack.push({ tag, indent, el: listEl, lastLi: null });
+                    } else if (listStack[listStack.length - 1].tag !== tag) {
+                        listStack.pop();
+                        const listEl = document.createElement(tag);
+                        if (listStack.length === 0) {
+                            if (topListEl) target.appendChild(topListEl);
+                            topListEl = listEl;
+                        } else {
+                            const parentTop = listStack[listStack.length - 1];
+                            (parentTop.lastLi || parentTop.el).appendChild(listEl);
                         }
+                        listStack.push({ tag, indent, el: listEl, lastLi: null });
                     }
 
                     const itemLines = [listMatch[3]];
@@ -6159,8 +6243,15 @@
                         itemLines.push(lines[ctx.i].trim());
                         ctx.i++;
                     }
-                    pushHtml(`<li>${renderInlineMd(itemLines.join('<br>'))}`);
-                    listStack[listStack.length - 1].liOpen = true;
+
+                    const li = document.createElement('li');
+                    for (let k = 0; k < itemLines.length; k++) {
+                        if (k > 0) li.appendChild(document.createElement('br'));
+                        appendInlineMdDom(li, itemLines[k]);
+                    }
+                    const curTop = listStack[listStack.length - 1];
+                    curTop.el.appendChild(li);
+                    curTop.lastLi = li;
                     continue;
                 }
 
@@ -6172,12 +6263,19 @@
                     ctx.i++;
                 }
                 if (paraLines.length) {
-                    out.push(`<p>${paraLines.map(renderInlineMd).join('<br>')}</p>`);
+                    const p = document.createElement('p');
+                    for (let k = 0; k < paraLines.length; k++) {
+                        if (k > 0) p.appendChild(document.createElement('br'));
+                        appendInlineMdDom(p, paraLines[k]);
+                    }
+                    target.appendChild(p);
                 }
 
-                // Жёсткая гарантия прогресса: бесконечный цикл физически невозможен
+                // Гарантия шага: бесконечный цикл исключён
                 if (ctx.i <= iterStart) {
-                    out.push(`<p>${renderInlineMd(lines[iterStart])}</p>`);
+                    const p = document.createElement('p');
+                    appendInlineMdDom(p, lines[iterStart]);
+                    target.appendChild(p);
                     ctx.i = iterStart + 1;
                 }
             }
@@ -6341,47 +6439,6 @@
             }
         }
 
-        function buildAndCommitAsync(chunk, state, rawText, outBlocks, task) {
-            const staging = document.createElement('div');
-            staging.className = 'ai-md-fallback-view';
-            attachFallbackViewDelegation(staging);
-
-            const totalHtmlLen = outBlocks.reduce((acc, s) => acc + s.length, 0);
-            if (totalHtmlLen <= 160000) {
-                staging.innerHTML = outBlocks.join('');
-                commitStagingToChunk(chunk, state, rawText, staging);
-                return;
-            }
-
-            // Для гигантских ответов вставляем DOM порциями по кадрам, не замораживая вкладку
-            let bIdx = 0;
-            const insertBatch = () => {
-                if (task.cancelled || !chunk.isConnected || CFG.FIX_RAW_MARKDOWN === false) return;
-                try {
-                    const batch = [];
-                    let batchChars = 0;
-                    while (bIdx < outBlocks.length && batchChars < 100000) {
-                        const blk = outBlocks[bIdx++];
-                        batch.push(blk);
-                        batchChars += blk.length;
-                    }
-                    if (batch.length) {
-                        staging.insertAdjacentHTML('beforeend', batch.join(''));
-                    }
-                    if (bIdx < outBlocks.length) {
-                        requestAnimationFrame(insertBatch);
-                    } else {
-                        state.asyncTask = null;
-                        commitStagingToChunk(chunk, state, rawText, staging);
-                    }
-                } catch {
-                    state.asyncTask = null;
-                    clearChunkFallback(chunk);
-                }
-            };
-            requestAnimationFrame(insertBatch);
-        }
-
         function ensureRawChunkObserver(chunk) {
             if (chunk._aiRawMdObs) return;
             const obs = new MutationObserver((muts) => {
@@ -6400,7 +6457,6 @@
                 }
                 if (!external) return;
 
-                // Если Angular перерисовал детей chunk и удалил view — мгновенно снимаем скрывающий класс
                 if (chunk.classList.contains('ai-has-raw-md-fix') && !chunk.querySelector(':scope > .ai-md-fallback-view')) {
                     chunk.classList.remove('ai-has-raw-md-fix');
                 }
@@ -6434,10 +6490,13 @@
             const turn = chunk.closest('ms-chat-turn');
             if (!turn || !isModelChatTurn(turn)) return;
 
+            ensureRawChunkObserver(chunk);
+
             let rawText = '';
             try {
                 rawText = extractRawMarkdownFromDom(chunk);
-            } catch {
+            } catch (err) {
+                console.warn('[AI Studio+] Raw Markdown extract error:', err);
                 clearChunkFallback(chunk);
                 return;
             }
@@ -6448,11 +6507,8 @@
 
             if (!isBrokenPlainMarkdown(chunk, rawText)) {
                 clearChunkFallback(chunk);
-                if (rawText.length >= 250) ensureRawChunkObserver(chunk);
                 return;
             }
-
-            ensureRawChunkObserver(chunk);
 
             const existingView = chunk.querySelector(':scope > .ai-md-fallback-view');
             if (existingView && state.lastRaw === rawText && existingView.textContent.trim().length > 0) {
@@ -6469,36 +6525,39 @@
             const lines = rawText.replace(/\r\n?/g, '\n').split('\n');
             const useAsync = lines.length > 1200 || rawText.length > 60000;
 
+            const staging = document.createElement('div');
+            staging.className = 'ai-md-fallback-view';
+            attachFallbackViewDelegation(staging);
+
             if (!useAsync) {
                 try {
-                    const ctx = createParserContext(lines, state, 0);
-                    parseNextBlocks(ctx, 0);
-                    const staging = document.createElement('div');
-                    staging.className = 'ai-md-fallback-view';
-                    attachFallbackViewDelegation(staging);
-                    staging.innerHTML = ctx.out.join('');
+                    const ctx = createParserContext(lines, state, 0, staging);
+                    parseNextBlocksDom(ctx, 0);
                     commitStagingToChunk(chunk, state, rawText, staging);
-                } catch {
+                } catch (err) {
+                    console.warn('[AI Studio+] Raw Markdown sync render error:', err);
                     clearChunkFallback(chunk);
                 }
                 return;
             }
 
-            // Асинхронный time-sliced парсинг для сверхдлинных сообщений (пока строится, виден нативный текст)
+            // Асинхронный time-sliced DOM-рендер без innerHTML для сверхдлинных сообщений
             const task = { rawText, cancelled: false };
             state.asyncTask = task;
-            const ctx = createParserContext(lines, state, 0);
+            const ctx = createParserContext(lines, state, 0, staging);
 
             const step = () => {
                 if (task.cancelled || !chunk.isConnected || CFG.FIX_RAW_MARKDOWN === false) return;
                 try {
-                    const done = parseNextBlocks(ctx, 10);
+                    const done = parseNextBlocksDom(ctx, 10);
                     if (!done) {
                         requestAnimationFrame(step);
                         return;
                     }
-                    buildAndCommitAsync(chunk, state, rawText, ctx.out, task);
-                } catch {
+                    if (state.asyncTask === task) state.asyncTask = null;
+                    commitStagingToChunk(chunk, state, rawText, staging);
+                } catch (err) {
+                    console.warn('[AI Studio+] Raw Markdown async render error:', err);
                     if (state.asyncTask === task) state.asyncTask = null;
                     clearChunkFallback(chunk);
                 }
@@ -6533,6 +6592,17 @@
                 let hasWork = false;
                 for (let i = 0; i < mutations.length; i++) {
                     const m = mutations[i];
+                    if (m.type === 'characterData') {
+                        const pEl = m.target?.parentElement;
+                        if (pEl && !pEl.closest('.ai-md-fallback-view, ms-thought-chunk, ms-run-settings, aside, .cdk-overlay-container, #ai-toast-stack, #ai-cc-popover')) {
+                            const pTc = pEl.closest('ms-text-chunk');
+                            if (pTc) {
+                                pendingChunks.add(pTc);
+                                hasWork = true;
+                            }
+                        }
+                        continue;
+                    }
                     if (m.type !== 'childList' || m.addedNodes.length === 0) continue;
 
                     const targetEl = m.target && m.target.nodeType === 1 ? m.target : null;
@@ -6563,7 +6633,7 @@
                 if (hasWork) scheduleRawFlush();
             });
 
-            obs.observe(document.body, { childList: true, subtree: true });
+            obs.observe(document.body, { childList: true, subtree: true, characterData: true });
         }
 
         injectRawMdStyles();
@@ -6573,7 +6643,7 @@
             document.addEventListener('DOMContentLoaded', startRawMdObserver, { once: true });
         }
     })();
-
+    
 /* ---------------- 10. АВТОНОМНАЯ АНИМАЦИЯ ПЛАШЕК TOOLS В ЧАТЕ ---------------- */
     (function initToolChipsAnimation() {
         if (CFG.ANIMATE_TOOL_CHIPS === false) return;
